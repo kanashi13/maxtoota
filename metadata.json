@@ -1,0 +1,6 @@
+{
+  "name": "کتاب‌یار (Ketabyar)",
+  "description": "بستهٔ کامل پروژهٔ پایتون/Flet کتاب‌یار برای دانلود کتاب‌های ablibrary.net و ساخت فایل Word راست‌به‌چپ همراه با پیش‌نمایش تعاملی و دانلود ZIP.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

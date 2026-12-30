@@ -1,0 +1,28 @@
+[project]
+name = "maxtoota"
+version = "1.0.0"
+description = "مخطوطه — دانلودر کتاب‌های ablibrary"
+requires-python = ">=3.10"
+dependencies = [
+    "flet>=0.25.0,<0.29.0",
+    "requests>=2.31.0",
+    "beautifulsoup4>=4.12.0",
+    "python-docx>=1.1.0",
+]
+
+[tool.flet]
+org = "com.kanashi13"
+product = "maxtoota"
+company = "kanashi13"
+copyright = "Copyright (C) 2026 github.com/kanashi13"
+
+[tool.flet.app]
+path = "."
+module = "app"
+assets = "assets"
+
+[tool.flet.windows]
+build_arch = "x64"
+
+[tool.flet.android]
+split_per_abi = false
