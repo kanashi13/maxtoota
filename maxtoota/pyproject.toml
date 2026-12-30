@@ -8,6 +8,7 @@ dependencies = [
     "requests",
     "beautifulsoup4",
     "python-docx",
+    "lxml",
 ]
 
 [tool.flet]
