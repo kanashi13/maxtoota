@@ -52,7 +52,3 @@ maxtoota/
     └── workflows/    
         ├── build-windows.yml    
         └── build-android.yml
-
-راست به چپ باشه
-
-Readme.md باشه
