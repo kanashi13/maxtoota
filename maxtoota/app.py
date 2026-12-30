@@ -4,6 +4,7 @@ import os
 import subprocess
 import sys
 import threading
+import traceback
 from datetime import datetime
 from pathlib import Path
 
@@ -287,6 +288,23 @@ LANGUAGE_OPTIONS = [
 ]
 
 
+def resolve_data_dir(app_dir: Path) -> Path:
+    storage_env = os.environ.get("FLET_APP_STORAGE_DATA", "").strip()
+    if storage_env:
+        target = Path(storage_env).resolve()
+        target.mkdir(parents=True, exist_ok=True)
+        return target
+    try:
+        probe = app_dir / ".write_check"
+        probe.write_text("ok", encoding="utf-8")
+        probe.unlink()
+        return app_dir.resolve()
+    except OSError:
+        fallback = Path.home() / "Maxtoota"
+        fallback.mkdir(parents=True, exist_ok=True)
+        return fallback.resolve()
+
+
 def resolve_output_base(app_dir: Path, settings: dict) -> Path:
     custom = str(settings.get("output_dir", "") or "").replace("\x00", "").strip()
     if custom:
@@ -311,9 +329,10 @@ def open_folder(path: Path) -> tuple[bool, str]:
         return False, str(exc)
 
 
-def main(page: ft.Page) -> None:
+def _build_app(page: ft.Page) -> None:
     app_dir = Path(__file__).resolve().parent
-    state = StateManager(app_dir / "state.json")
+    data_dir = resolve_data_dir(app_dir)
+    state = StateManager(data_dir / "state.json")
     initial_settings = state.get_settings()
     current_lang = str(initial_settings.get("language", "fa"))
     if current_lang not in TRANSLATIONS:
@@ -325,21 +344,30 @@ def main(page: ft.Page) -> None:
     def is_rtl() -> bool:
         return bool(TRANSLATIONS[current_lang]["rtl"])
 
-    ico_path = app_dir / "assets" / "icon.ico"
-    png_path = app_dir / "assets" / "icon.png"
-    if ico_path.exists():
-        page.window.icon = str(ico_path)
-    elif png_path.exists():
-        page.window.icon = str(png_path)
+    is_desktop = page.platform in (
+        ft.PagePlatform.WINDOWS,
+        ft.PagePlatform.LINUX,
+        ft.PagePlatform.MACOS,
+    )
+    if is_desktop:
+        try:
+            ico_path = app_dir / "assets" / "icon.ico"
+            png_path = app_dir / "assets" / "icon.png"
+            if ico_path.exists():
+                page.window.icon = str(ico_path)
+            elif png_path.exists():
+                page.window.icon = str(png_path)
+            page.window.width = 1040
+            page.window.height = 780
+            page.window.min_width = 760
+            page.window.min_height = 560
+        except Exception:
+            pass
 
     page.title = tr("app_title")
     page.rtl = is_rtl()
     page.theme_mode = ft.ThemeMode.LIGHT
     page.padding = 0
-    page.window.width = 1040
-    page.window.height = 780
-    page.window.min_width = 760
-    page.window.min_height = 560
     page.bgcolor = ft.Colors.GREY_50
 
     stop_event = threading.Event()
@@ -353,7 +381,6 @@ def main(page: ft.Page) -> None:
         size=17,
         weight=ft.FontWeight.BOLD,
         color=ft.Colors.WHITE,
-        rtl=is_rtl(),
     )
 
     header_lang_dropdown = ft.Dropdown(
@@ -362,7 +389,6 @@ def main(page: ft.Page) -> None:
         width=128,
         dense=True,
         bgcolor=ft.Colors.WHITE,
-        border_radius=8,
         content_padding=ft.padding.symmetric(horizontal=10, vertical=4),
     )
 
@@ -371,7 +397,7 @@ def main(page: ft.Page) -> None:
         hint_text="https://ablibrary.net/book_content/b/17696/1?lang=ar",
         expand=True,
         text_align=ft.TextAlign.LEFT,
-        text_direction=ft.TextDirection.LTR,
+        rtl=False,
         border_radius=8,
         dense=True,
         bgcolor=ft.Colors.WHITE,
@@ -396,12 +422,12 @@ def main(page: ft.Page) -> None:
 
     open_btn = ft.OutlinedButton(text=tr("open_output"), icon=ft.Icons.FOLDER_OPEN)
 
-    feedback_text = ft.Text("", size=12, color=ft.Colors.RED_700, rtl=is_rtl())
+    feedback_text = ft.Text("", size=12, color=ft.Colors.RED_700)
     books_list = ft.Column(spacing=10, scroll=ft.ScrollMode.AUTO, expand=True)
-    log_title_text = ft.Text(tr("live_log"), size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_GREY_700, rtl=is_rtl())
+    log_title_text = ft.Text(tr("live_log"), size=12, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_GREY_700)
     log_view = ft.ListView(expand=True, spacing=2, auto_scroll=True, padding=10)
-    status_summary = ft.Text("", size=12, color=ft.Colors.BLUE_GREY_800, weight=ft.FontWeight.W_500, rtl=is_rtl())
-    resume_note_text = ft.Text(tr("resume_note"), size=11, color=ft.Colors.BLUE_GREY_600, rtl=is_rtl())
+    status_summary = ft.Text("", size=12, color=ft.Colors.BLUE_GREY_800, weight=ft.FontWeight.W_500)
+    resume_note_text = ft.Text(tr("resume_note"), size=11, color=ft.Colors.BLUE_GREY_600)
 
     def safe_update() -> None:
         try:
@@ -418,7 +444,7 @@ def main(page: ft.Page) -> None:
                 del log_lines[:-100]
             snapshot = list(log_lines)
         log_view.controls = [
-            ft.Text(item, size=12, color=ft.Colors.BLUE_GREY_900, rtl=is_rtl(), selectable=True)
+            ft.Text(item, size=12, color=ft.Colors.BLUE_GREY_900, selectable=True)
             for item in snapshot
         ]
         safe_update()
@@ -437,7 +463,7 @@ def main(page: ft.Page) -> None:
     def regenerate_docx_worker(book: dict) -> None:
         book_id = int(book["book_id"])
         settings = state.get_settings()
-        base = resolve_output_base(app_dir, settings)
+        base = resolve_output_base(data_dir, settings)
         scrape_dir = base / "scrape_output"
         docx_dir = base / "docx_output"
         title = str(book.get("title", "") or "").strip() or f"{tr('book_prefix')} {format_digits(book_id, current_lang)}"
@@ -509,7 +535,7 @@ def main(page: ft.Page) -> None:
         )
 
         badge = ft.Container(
-            content=ft.Text(status_label, size=11, color=fg, weight=ft.FontWeight.BOLD, rtl=is_rtl()),
+            content=ft.Text(status_label, size=11, color=fg, weight=ft.FontWeight.BOLD),
             bgcolor=bg,
             border_radius=6,
             padding=ft.padding.symmetric(horizontal=10, vertical=4),
@@ -543,7 +569,6 @@ def main(page: ft.Page) -> None:
                                                 color=ft.Colors.BLUE_GREY_900,
                                                 max_lines=1,
                                                 overflow=ft.TextOverflow.ELLIPSIS,
-                                                rtl=is_rtl(),
                                             ),
                                             ft.Text(
                                                 f"{tr('id_label')}: {format_digits(book_id, current_lang)}  ·  "
@@ -552,7 +577,6 @@ def main(page: ft.Page) -> None:
                                                 f"({format_digits(pct, current_lang)}%)",
                                                 size=12,
                                                 color=ft.Colors.BLUE_GREY_600,
-                                                rtl=is_rtl(),
                                             ),
                                         ],
                                     ),
@@ -587,8 +611,8 @@ def main(page: ft.Page) -> None:
                         spacing=8,
                         controls=[
                             ft.Icon(ft.Icons.LIBRARY_BOOKS_OUTLINED, size=40, color=ft.Colors.BLUE_GREY_300),
-                            ft.Text(tr("empty_title"), size=14, weight=ft.FontWeight.W_500, color=ft.Colors.BLUE_GREY_700, rtl=is_rtl()),
-                            ft.Text(tr("empty_hint"), size=12, color=ft.Colors.BLUE_GREY_500, rtl=is_rtl()),
+                            ft.Text(tr("empty_title"), size=14, weight=ft.FontWeight.W_500, color=ft.Colors.BLUE_GREY_700),
+                            ft.Text(tr("empty_hint"), size=12, color=ft.Colors.BLUE_GREY_500),
                         ],
                     ),
                 )
@@ -625,7 +649,7 @@ def main(page: ft.Page) -> None:
 
     def run_book_task(book: dict, semaphore: threading.Semaphore, settings: dict) -> None:
         book_id = int(book["book_id"])
-        base = resolve_output_base(app_dir, settings)
+        base = resolve_output_base(data_dir, settings)
         scrape_dir = base / "scrape_output"
         docx_dir = base / "docx_output"
 
@@ -739,7 +763,7 @@ def main(page: ft.Page) -> None:
 
     def on_open_output(_e) -> None:
         settings = state.get_settings()
-        base = resolve_output_base(app_dir, settings)
+        base = resolve_output_base(data_dir, settings)
         ok, detail = open_folder(base / "docx_output")
         if ok:
             append_log(tr("folder_opened").format(path=detail))
@@ -755,12 +779,11 @@ def main(page: ft.Page) -> None:
     stop_btn.on_click = on_stop_all
     open_btn.on_click = on_open_output
 
-    settings_heading = ft.Text(tr("settings_title"), size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_GREY_900, rtl=is_rtl())
+    settings_heading = ft.Text(tr("settings_title"), size=16, weight=ft.FontWeight.BOLD, color=ft.Colors.BLUE_GREY_900)
     settings_lang_dropdown = ft.Dropdown(
         label=tr("language_label"),
         value=current_lang,
         options=[ft.dropdown.Option(code, label) for code, label in LANGUAGE_OPTIONS],
-        border_radius=8,
         bgcolor=ft.Colors.WHITE,
     )
     delay_field = ft.TextField(
@@ -783,14 +806,12 @@ def main(page: ft.Page) -> None:
             ft.dropdown.Option("A5", tr("a5_label")),
             ft.dropdown.Option("A4", tr("a4_label")),
         ],
-        border_radius=8,
         bgcolor=ft.Colors.WHITE,
     )
     concurrency_dropdown = ft.Dropdown(
         label=tr("concurrency_label"),
         value=str(max(1, min(8, int(initial_settings.get("max_concurrent", 4))))),
         options=[ft.dropdown.Option(str(i), f"{format_digits(i, current_lang)} {tr('books_suffix')}") for i in range(1, 9)],
-        border_radius=8,
         bgcolor=ft.Colors.WHITE,
     )
     retries_field = ft.TextField(
@@ -804,14 +825,14 @@ def main(page: ft.Page) -> None:
         label=tr("output_dir_label"),
         value=str(initial_settings.get("output_dir", "")),
         expand=True,
-        text_direction=ft.TextDirection.LTR,
+        rtl=False,
         border_radius=8,
         bgcolor=ft.Colors.WHITE,
     )
     choose_folder_btn = ft.OutlinedButton(text=tr("choose_folder"), icon=ft.Icons.FOLDER, height=44)
     save_settings_btn = ft.ElevatedButton(text=tr("save_settings"), icon=ft.Icons.SAVE, bgcolor=ft.Colors.RED_900, color=ft.Colors.WHITE)
-    settings_message = ft.Text("", size=12, color=ft.Colors.GREEN_800, rtl=is_rtl())
-    font_note_text = ft.Text(tr("font_note"), size=12, color=ft.Colors.BLUE_GREY_600, rtl=is_rtl())
+    settings_message = ft.Text("", size=12, color=ft.Colors.GREEN_800)
+    font_note_text = ft.Text(tr("font_note"), size=12, color=ft.Colors.BLUE_GREY_600)
 
     def on_pick_dir_result(e: ft.FilePickerResultEvent) -> None:
         if e.path:
@@ -834,7 +855,6 @@ def main(page: ft.Page) -> None:
         page.rtl = is_rtl()
         page.title = tr("app_title")
         header_title.value = tr("app_title")
-        header_title.rtl = is_rtl()
         header_lang_dropdown.value = new_lang
         settings_lang_dropdown.value = new_lang
         settings_lang_dropdown.label = tr("language_label")
@@ -846,13 +866,8 @@ def main(page: ft.Page) -> None:
         stop_btn.text = tr("stop_all")
         open_btn.text = tr("open_output")
         log_title_text.value = tr("live_log")
-        log_title_text.rtl = is_rtl()
-        feedback_text.rtl = is_rtl()
-        status_summary.rtl = is_rtl()
         resume_note_text.value = tr("resume_note")
-        resume_note_text.rtl = is_rtl()
         settings_heading.value = tr("settings_title")
-        settings_heading.rtl = is_rtl()
         delay_field.label = tr("delay_label")
         font_field.label = tr("font_label")
         page_size_dropdown.label = tr("page_size_label")
@@ -869,9 +884,7 @@ def main(page: ft.Page) -> None:
         output_dir_field.label = tr("output_dir_label")
         choose_folder_btn.text = tr("choose_folder")
         save_settings_btn.text = tr("save_settings")
-        settings_message.rtl = is_rtl()
         font_note_text.value = tr("font_note")
-        font_note_text.rtl = is_rtl()
         render_books()
 
     header_lang_dropdown.on_change = lambda e: apply_language(str(e.control.value or "fa"))
@@ -1004,6 +1017,7 @@ def main(page: ft.Page) -> None:
             controls=[
                 ft.Row(
                     spacing=10,
+                    expand=True,
                     controls=[
                         ft.Image(
                             src="icon.png",
@@ -1015,7 +1029,11 @@ def main(page: ft.Page) -> None:
                         header_title,
                     ],
                 ),
-                header_lang_dropdown,
+                ft.Container(
+                    bgcolor=ft.Colors.WHITE,
+                    border_radius=8,
+                    content=header_lang_dropdown,
+                ),
             ],
         ),
     )
@@ -1031,6 +1049,7 @@ def main(page: ft.Page) -> None:
         bgcolor=ft.Colors.WHITE,
         border=ft.border.only(top=ft.BorderSide(1, ft.Colors.BLUE_GREY_100)),
         padding=ft.padding.symmetric(horizontal=20, vertical=8),
+        rtl=False,
         content=ft.Row(
             alignment=ft.MainAxisAlignment.CENTER,
             controls=[
@@ -1039,24 +1058,42 @@ def main(page: ft.Page) -> None:
                     size=12,
                     color=ft.Colors.BLUE_GREY_600,
                     selectable=True,
-                    text_direction=ft.TextDirection.LTR,
                 )
             ],
         ),
     )
 
-    def on_window_event(e: ft.WindowEvent) -> None:
-        if e.data == "close":
-            stop_event.set()
-            state.save()
-            page.window.destroy()
+    if is_desktop:
+        try:
+            def on_window_event(e: ft.WindowEvent) -> None:
+                if e.data == "close":
+                    stop_event.set()
+                    state.save()
+                    page.window.destroy()
 
-    page.window.prevent_close = True
-    page.window.on_event = on_window_event
+            page.window.prevent_close = True
+            page.window.on_event = on_window_event
+        except Exception:
+            pass
 
     page.add(ft.Column(spacing=0, expand=True, controls=[header, tabs, footer]))
     render_books()
     append_log(tr("ready"))
+
+
+def main(page: ft.Page) -> None:
+    try:
+        _build_app(page)
+    except Exception:
+        page.controls.clear()
+        page.bgcolor = ft.Colors.WHITE
+        page.scroll = ft.ScrollMode.AUTO
+        page.padding = 20
+        page.add(
+            ft.Text("Startup Error", size=18, weight=ft.FontWeight.BOLD, color=ft.Colors.RED_800),
+            ft.Text(traceback.format_exc(), size=12, color=ft.Colors.BLACK, selectable=True),
+        )
+        page.update()
 
 
 if __name__ == "__main__":
