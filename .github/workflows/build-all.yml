@@ -46,7 +46,7 @@ jobs:
 
       - name: Build Windows executable
         working-directory: ${{ steps.detect.outputs.dir }}
-        run: flet build windows . --project maxtoota --module-name app --yes
+        run: flet build windows . --project maxtoota --module-name app
 
       - name: Package Windows output
         shell: pwsh
@@ -102,7 +102,7 @@ jobs:
 
       - name: Build Linux desktop bundle
         working-directory: ${{ steps.detect.outputs.dir }}
-        run: flet build linux . --project maxtoota --module-name app --yes
+        run: flet build linux . --project maxtoota --module-name app
 
       - name: Package Linux output
         working-directory: ${{ steps.detect.outputs.dir }}
@@ -150,6 +150,8 @@ jobs:
 
       - name: Setup Android SDK
         uses: android-actions/setup-android@v3
+        with:
+          packages: "platform-tools"
 
       - name: Install Flet
         run: |
@@ -158,7 +160,7 @@ jobs:
 
       - name: Build Android APK
         working-directory: ${{ steps.detect.outputs.dir }}
-        run: flet build apk . --project maxtoota --module-name app --yes
+        run: flet build apk . --project maxtoota --module-name app
 
       - name: Rename APK output
         working-directory: ${{ steps.detect.outputs.dir }}
