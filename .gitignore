@@ -42,7 +42,7 @@ merged_output/
 secrets.*
 credentials.*
 token.json
-
+.aistudio
 .vscode/
 .idea/
 *.swp
