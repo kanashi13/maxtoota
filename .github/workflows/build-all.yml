@@ -13,7 +13,7 @@ permissions:
 
 jobs:
   build-windows:
-    name: Windows Desktop
+    name: Windows Installer (EXE)
     runs-on: windows-2022
     timeout-minutes: 60
 
@@ -42,7 +42,7 @@ jobs:
       - name: Install Flet
         run: |
           python -m pip install --upgrade pip
-          pip install "flet>=0.25.0,<0.29.0"
+          pip install "flet==0.28.3"
 
       - name: Build Windows executable
         working-directory: ${{ steps.detect.outputs.dir }}
@@ -52,20 +52,85 @@ jobs:
           FLET_CLI_NO_RICH_OUTPUT: "1"
         run: flet build windows . --project maxtoota --module-name app
 
-      - name: Package Windows output
+      - name: Package standalone Windows EXE installer
         shell: pwsh
         working-directory: ${{ steps.detect.outputs.dir }}
-        run: Compress-Archive -Path "build/windows/*" -DestinationPath "${{ github.workspace }}/maxtoota-windows.zip" -Force
+        run: |
+          $exe = Get-ChildItem -Path "build/windows" -Filter "maxtoota.exe" -Recurse | Select-Object -First 1
+          if (-not $exe) {
+            $exe = Get-ChildItem -Path "build/windows" -Filter "*.exe" -Recurse | Select-Object -First 1
+          }
+          if (-not $exe) {
+            Write-Error "Compiled Windows executable not found"
+            exit 1
+          }
+          $bundleDir = $exe.Directory.FullName
+          $exeName = $exe.Name
+          $outDir = "${{ github.workspace }}"
+          $iconLine = ""
+          if (Test-Path "assets/icon.ico") {
+            $iconFull = (Resolve-Path "assets/icon.ico").Path
+            $iconLine = "SetupIconFile=$iconFull"
+          }
+          $issPath = Join-Path $env:RUNNER_TEMP "maxtoota.iss"
+          $issContent = @"
+          [Setup]
+          AppId={{7E8E6F1A-6C91-4B28-9E44-84A5D31B1313}
+          AppName=Maxtoota
+          AppVersion=1.0.0
+          AppPublisher=kanashi13
+          AppPublisherURL=https://github.com/kanashi13
+          DefaultDirName={localappdata}\Programs\maxtoota
+          DefaultGroupName=Maxtoota
+          PrivilegesRequired=lowest
+          OutputDir=$outDir
+          OutputBaseFilename=maxtoota
+          $iconLine
+          Compression=lzma2
+          SolidCompression=yes
+          WizardStyle=modern
 
-      - name: Upload Windows artifact
+          [Languages]
+          Name: "english"; MessagesFile: "compiler:Default.isl"
+
+          [Tasks]
+          Name: "desktopicon"; Description: "{cm:CreateDesktopIcon}"; GroupDescription: "{cm:AdditionalIcons}"
+
+          [Files]
+          Source: "$bundleDir\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+
+          [Icons]
+          Name: "{group}\Maxtoota"; Filename: "{app}\$exeName"
+          Name: "{autodesktop}\Maxtoota"; Filename: "{app}\$exeName"; Tasks: desktopicon
+
+          [Run]
+          Filename: "{app}\$exeName"; Description: "Launch Maxtoota"; Flags: nowait postinstall skipifsilent
+          "@
+          Set-Content -Path $issPath -Value $issContent -Encoding UTF8
+          $iscc = Get-Command iscc -ErrorAction SilentlyContinue
+          if ($iscc) {
+            $isccPath = $iscc.Source
+          } elseif (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe") {
+            $isccPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          } else {
+            choco install innosetup -y --no-progress
+            $isccPath = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          }
+          & $isccPath $issPath
+          if (-not (Test-Path (Join-Path $outDir "maxtoota.exe"))) {
+            Write-Error "maxtoota.exe was not generated"
+            exit 1
+          }
+
+      - name: Upload Windows EXE artifact
         uses: actions/upload-artifact@v4
         with:
-          name: maxtoota-windows
-          path: maxtoota-windows.zip
+          name: maxtoota-exe
+          path: maxtoota.exe
           if-no-files-found: error
 
   build-linux:
-    name: Linux Desktop
+    name: Linux Package (DEB)
     runs-on: ubuntu-22.04
     timeout-minutes: 60
 
@@ -97,26 +162,69 @@ jobs:
           sudo apt-get install -y \
             clang cmake ninja-build pkg-config \
             libgtk-3-dev libsecret-1-dev libmpv-dev mpv \
-            libunwind-dev libasound2-dev liblzma-dev
+            libunwind-dev libasound2-dev liblzma-dev dpkg-dev
 
       - name: Install Flet
         run: |
           python -m pip install --upgrade pip
-          pip install "flet>=0.25.0,<0.29.0"
+          pip install "flet==0.28.3"
 
       - name: Build Linux desktop bundle
         working-directory: ${{ steps.detect.outputs.dir }}
         run: flet build linux . --project maxtoota --module-name app
 
-      - name: Package Linux output
+      - name: Package Linux DEB
         working-directory: ${{ steps.detect.outputs.dir }}
-        run: tar -czf "${{ github.workspace }}/maxtoota-linux.tar.gz" -C build/linux .
+        run: |
+          BIN_PATH=$(find build/linux -maxdepth 5 -type f -executable -name "maxtoota" | head -n 1)
+          if [ -z "$BIN_PATH" ]; then
+            BIN_PATH=$(find build/linux -maxdepth 5 -type f -executable ! -name "*.so*" | head -n 1)
+          fi
+          if [ -z "$BIN_PATH" ]; then
+            echo "Compiled Linux executable not found" >&2
+            find build/linux -maxdepth 5 >&2
+            exit 1
+          fi
+          BUNDLE_DIR=$(dirname "$BIN_PATH")
+          BIN_NAME=$(basename "$BIN_PATH")
+          PKG_DIR="$RUNNER_TEMP/maxtoota-deb"
+          rm -rf "$PKG_DIR"
+          mkdir -p "$PKG_DIR/DEBIAN" "$PKG_DIR/opt/maxtoota" "$PKG_DIR/usr/bin" "$PKG_DIR/usr/share/applications" "$PKG_DIR/usr/share/icons/hicolor/512x512/apps"
+          cp -a "$BUNDLE_DIR/." "$PKG_DIR/opt/maxtoota/"
+          chmod 755 "$PKG_DIR/opt/maxtoota/$BIN_NAME"
+          printf '#!/bin/sh\nexec /opt/maxtoota/%s "$@"\n' "$BIN_NAME" > "$PKG_DIR/usr/bin/maxtoota"
+          chmod 755 "$PKG_DIR/usr/bin/maxtoota"
+          if [ -f "assets/icon.png" ]; then
+            cp "assets/icon.png" "$PKG_DIR/usr/share/icons/hicolor/512x512/apps/maxtoota.png"
+          fi
+          cat > "$PKG_DIR/usr/share/applications/maxtoota.desktop" <<'EOF'
+          [Desktop Entry]
+          Name=Maxtoota
+          Comment=ablibrary book downloader
+          Exec=/usr/bin/maxtoota
+          Icon=maxtoota
+          Terminal=false
+          Type=Application
+          Categories=Utility;Office;
+          EOF
+          cat > "$PKG_DIR/DEBIAN/control" <<'EOF'
+          Package: maxtoota
+          Version: 1.0.0
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Depends: libgtk-3-0, libsecret-1-0, libmpv1 | libmpv2
+          Maintainer: kanashi13 <https://github.com/kanashi13>
+          Description: Maxtoota ablibrary book downloader
+          EOF
+          chmod 755 "$PKG_DIR/DEBIAN"
+          dpkg-deb --build --root-owner-group "$PKG_DIR" "${{ github.workspace }}/maxtoota.deb"
 
-      - name: Upload Linux artifact
+      - name: Upload Linux DEB artifact
         uses: actions/upload-artifact@v4
         with:
-          name: maxtoota-linux
-          path: maxtoota-linux.tar.gz
+          name: maxtoota-deb
+          path: maxtoota.deb
           if-no-files-found: error
 
   build-android:
@@ -160,7 +268,7 @@ jobs:
       - name: Install Flet
         run: |
           python -m pip install --upgrade pip
-          pip install "flet>=0.25.0,<0.29.0"
+          pip install "flet==0.28.3"
 
       - name: Build Android APK
         working-directory: ${{ steps.detect.outputs.dir }}
@@ -174,13 +282,13 @@ jobs:
             echo "APK file not found" >&2
             exit 1
           fi
-          cp "$APK_FILE" "${{ github.workspace }}/maxtoota-android.apk"
+          cp "$APK_FILE" "${{ github.workspace }}/maxtoota.apk"
 
-      - name: Upload Android artifact
+      - name: Upload Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: maxtoota-android
-          path: maxtoota-android.apk
+          name: maxtoota-apk
+          path: maxtoota.apk
           if-no-files-found: error
 
   release:
@@ -206,7 +314,7 @@ jobs:
           tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'latest' }}
           name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || 'Latest Build' }}
           files: |
-            release-files/maxtoota-windows.zip
-            release-files/maxtoota-linux.tar.gz
-            release-files/maxtoota-android.apk
+            release-files/maxtoota.exe
+            release-files/maxtoota.deb
+            release-files/maxtoota.apk
           generate_release_notes: true
